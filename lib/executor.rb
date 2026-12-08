@@ -202,7 +202,7 @@ module ImportmapUpdate
         with_prefix("bump #{p.name} from #{p.from} to #{p.to}")
       else
         names = spec.packages.map(&:name).sort.join(", ")
-        with_prefix("#{spec.kind} updates (#{names})")
+        with_prefix("#{spec.label} updates (#{names})")
       end
     end
 

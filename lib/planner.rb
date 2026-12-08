@@ -40,7 +40,12 @@ module ImportmapUpdate
 
     # A planned pull request. The reconciler (step 4) will compare these against
     # existing open PRs on GitHub to decide what to open, force-push, or close.
-    PRSpec = Data.define(:kind, :packages, :branch, :title, :metadata) do
+    PRSpec = Data.define(:kind, :label, :packages, :branch, :title, :metadata) do
+      # The label names the set of updates in titles and commit messages.
+      def initialize(kind:, label: kind.to_s, **rest)
+        super
+      end
+
       def security?
         kind == :security
       end
@@ -192,7 +197,7 @@ module ImportmapUpdate
         kind:,
         packages: bumps,
         branch: "#{@config.branch_prefix}/#{kind}",
-        title: grouped_title(kind, bumps),
+        title: grouped_title(kind.to_s, bumps),
         metadata: metadata_for(kind, bumps)
       )
     end
@@ -207,12 +212,12 @@ module ImportmapUpdate
       )
     end
 
-    def grouped_title(kind, bumps)
+    def grouped_title(label, bumps)
       if bumps.size == 1
         b = bumps.first
         with_prefix("bump #{b.name} #{b.from} → #{b.to}")
       else
-        with_prefix("#{kind} updates (#{bumps.size} packages)")
+        with_prefix("#{label} updates (#{bumps.size} packages)")
       end
     end
 
