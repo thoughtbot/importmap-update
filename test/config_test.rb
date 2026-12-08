@@ -258,6 +258,13 @@ class ConfigTest < Minitest::Test
     assert_includes err.message, "exclude"
   end
 
+  def test_rejects_non_string_key_inside_group
+    err = assert_raises(Config::ConfigError) do
+      load_inline("version: 1\ngroups:\n  sentry:\n    patterns: [\"a\"]\n    1: b\n")
+    end
+    assert_includes err.message, "groups.sentry has unknown key(s): 1"
+  end
+
   def test_rejects_non_mapping_groups
     err = assert_raises(Config::ConfigError) do
       load_inline("version: 1\ngroups: [sentry]\n")

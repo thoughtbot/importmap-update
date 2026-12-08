@@ -278,7 +278,8 @@ module ImportmapUpdate
     def self.symbolize_groups(groups)
       return groups unless groups.is_a?(Hash)
       groups.transform_values do |group|
-        group.is_a?(Hash) ? group.transform_keys(&:to_sym) : group
+        next group unless group.is_a?(Hash)
+        group.transform_keys { |key| key.is_a?(String) ? key.to_sym : key }
       end
     end
 
