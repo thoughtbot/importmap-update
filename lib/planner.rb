@@ -101,8 +101,7 @@ module ImportmapUpdate
         .sort_by { |b| [-SEVERITY_RANK.fetch(b.advisory[:severity], DEFAULT_SEVERITY_RANK), b.name] }
         .map { |b| build_security_spec(b) }
 
-      # 4. Pull out the packages that belong to a named group, then bucket
-      #    the rest by semver kind and emit specs per config.
+      # 4. Named groups claim their packages before the semver buckets do.
       bumps_by_group, bucketed_bumps = partition_by_group(regular_bumps)
       non_security_specs = build_group_specs(bumps_by_group) + build_non_security_specs(bucketed_bumps)
 
@@ -168,8 +167,7 @@ module ImportmapUpdate
       [security, regular]
     end
 
-    # Returns {Group => [PackageBump, ...]} in config order, and the bumps
-    # that matched no group.
+    # Config order is kept because it decides which group PRs get budget.
     def partition_by_group(bumps)
       by_group = {}
       ungrouped = []
@@ -200,8 +198,7 @@ module ImportmapUpdate
       end
     end
 
-    # Pinning the main package re-pins its dependencies at matching
-    # versions, so pinning the other members as well could undo that.
+    # Pinning main re-pins its dependencies, and pinning them again could undo that.
     def bumps_to_pin(group, bumps)
       return bumps unless group.main
 
