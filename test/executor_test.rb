@@ -113,6 +113,20 @@ class ExecutorTest < Minitest::Test
     end
   end
 
+  def test_commit_message_for_a_named_group_uses_the_group_label
+    packages = [bump("@sentry/browser", "10.38.0", "11.12.0"), bump("@sentry/core", "10.38.0", "11.12.0")]
+    s = Planner::PRSpec.new(
+      kind: :group, label: "sentry", packages:,
+      branch: "importmap-updates/group-sentry", title: "Sentry updates (2 packages)", metadata: {}
+    )
+    @open3.stub(["bin/importmap", "pin", "@sentry/browser@11.12.0"], output: "pinned\n")
+    @open3.stub(["bin/importmap", "pin", "@sentry/core@11.12.0"], output: "pinned\n")
+
+    make_executor.call([Reconciler::Action.new(type: :open, pr_spec: s)])
+
+    assert_equal ["Sentry updates (@sentry/browser, @sentry/core)"], @git.commits
+  end
+
   def bump(name, from, to, kind: :patch, severity: nil)
     advisory = severity ? {severity:} : nil
 

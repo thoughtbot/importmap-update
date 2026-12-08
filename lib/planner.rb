@@ -25,13 +25,17 @@ module ImportmapUpdate
   #   * Security wins over semver. A vulnerable package becomes a security PR
   #     regardless of whether it's a patch/minor/major bump. The PR body still
   #     records the underlying bump kind so reviewers know what they're getting.
+  #   * Named groups win over semver buckets. A package matching a group's
+  #     patterns goes into that group's PR whatever its bump kind, so a
+  #     package family always moves together. The first matching group wins.
   #   * Unparseable latest versions (fetch errors from importmap outdated) are
   #     skipped and surfaced as warnings — they never enter the plan.
   #   * Severity ordering: critical, high, moderate, low. Within a severity,
   #     packages sort alphabetically. This determines the order of security PRs
   #     and the order they fill the open-pull-request budget.
   #   * Open-PR budget: security PRs are never throttled. Remaining slots are
-  #     filled by non-security PRs in priority order major → minor → patch.
+  #     filled by non-security PRs in priority order group → major → minor →
+  #     patch.
   #     Bigger bumps get the slots because they typically need more review
   #     attention than patches.
   class Planner
@@ -95,8 +99,10 @@ module ImportmapUpdate
         .sort_by { |b| [-SEVERITY_RANK.fetch(b.advisory[:severity], DEFAULT_SEVERITY_RANK), b.name] }
         .map { |b| build_security_spec(b) }
 
-      # 4. Bucket the rest by semver kind and emit specs per config.
-      non_security_specs = build_non_security_specs(regular_bumps)
+      # 4. Pull out the packages that belong to a named group, then bucket
+      #    the rest by semver kind and emit specs per config.
+      bumps_by_group, bucketed_bumps = partition_by_group(regular_bumps)
+      non_security_specs = build_group_specs(bumps_by_group) + build_non_security_specs(bucketed_bumps)
 
       # 5. Apply the open-pull-requests-limit budget.
       all_specs = enforce_budget(security_specs, non_security_specs)
@@ -158,6 +164,36 @@ module ImportmapUpdate
         end
       end
       [security, regular]
+    end
+
+    # Returns {Group => [PackageBump, ...]} in config order, and the bumps
+    # that matched no group.
+    def partition_by_group(bumps)
+      by_group = {}
+      ungrouped = []
+      bumps.each do |bump|
+        group = @config.groups.find { |g| g.matches?(bump.name) }
+        if group
+          (by_group[group] ||= []) << bump
+        else
+          ungrouped << bump
+        end
+      end
+      [by_group.slice(*@config.groups), ungrouped]
+    end
+
+    def build_group_specs(bumps_by_group)
+      bumps_by_group.map do |group, bumps|
+        bumps = bumps.sort_by(&:name)
+        PRSpec.new(
+          kind: :group,
+          label: group.name,
+          packages: bumps,
+          branch: "#{@config.branch_prefix}/group-#{group.name}",
+          title: grouped_title(group.name, bumps),
+          metadata: metadata_for(:group, bumps).merge(group: group.name)
+        )
+      end
     end
 
     def build_security_spec(bump)
@@ -251,7 +287,7 @@ module ImportmapUpdate
 
     # Security specs are protected; the budget only constrains the rest.
     # Within the budget, non-security specs are kept in the order they were
-    # built (major → minor → patch), and we truncate at the limit.
+    # built (group → major → minor → patch), and we truncate at the limit.
     def enforce_budget(security_specs, non_security_specs)
       limit = @config.open_pull_requests_limit
       room = limit - security_specs.size
