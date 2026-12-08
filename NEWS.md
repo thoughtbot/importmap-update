@@ -12,6 +12,9 @@
 
 ### Removed
 
+- Support for Ruby 3.2. The action now requires Ruby 3.3 or newer, so
+  workflows that set up Ruby 3.2 fail at `bundle install`.
+
 ### Deprecated
 
 ### Fixed
