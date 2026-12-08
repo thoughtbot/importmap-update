@@ -34,7 +34,7 @@ class GitClientTest < Minitest::Test
   def test_checkout_fresh_branch_resets_existing_branch_to_base
     @repo.expect(:fetch, nil, ["origin"], ref: "main")
     @repo.expect(:checkout, nil, ["importmap-updates/patch"])
-    @repo.expect(:reset_hard, nil, ["origin/main"])
+    @repo.expect(:reset, nil, ["origin/main"], hard: true)
 
     assert_nil @client.checkout_fresh_branch(branch: "importmap-updates/patch", base: "main")
   end
@@ -43,8 +43,8 @@ class GitClientTest < Minitest::Test
 
   def test_commit_changes_stages_and_commits_returning_true
     @repo.expect(:add, nil, [["config/importmap.rb", "vendor/javascript"]])
-    @repo.expect(:config, nil, ["user.name", AUTHOR_NAME])
-    @repo.expect(:config, nil, ["user.email", AUTHOR_EMAIL])
+    @repo.expect(:config_set, nil, ["user.name", AUTHOR_NAME])
+    @repo.expect(:config_set, nil, ["user.email", AUTHOR_EMAIL])
     @repo.expect(:commit, nil, ["Bump lodash from 4.17.20 to 4.17.21"])
 
     assert_equal true, @client.commit_changes(message: "Bump lodash from 4.17.20 to 4.17.21")
@@ -52,8 +52,8 @@ class GitClientTest < Minitest::Test
 
   def test_commit_changes_returns_false_when_nothing_to_commit
     @repo.expect(:add, nil, [["config/importmap.rb", "vendor/javascript"]])
-    @repo.expect(:config, nil, ["user.name", AUTHOR_NAME])
-    @repo.expect(:config, nil, ["user.email", AUTHOR_EMAIL])
+    @repo.expect(:config_set, nil, ["user.name", AUTHOR_NAME])
+    @repo.expect(:config_set, nil, ["user.email", AUTHOR_EMAIL])
     @repo.expect(:commit, nil) do |_msg, **_opts|
       raise git_failed_error("nothing to commit, working tree clean")
     end
@@ -63,8 +63,8 @@ class GitClientTest < Minitest::Test
 
   def test_commit_changes_returns_false_when_nothing_to_commit_on_stdout
     @repo.expect(:add, nil, [["config/importmap.rb", "vendor/javascript"]])
-    @repo.expect(:config, nil, ["user.name", AUTHOR_NAME])
-    @repo.expect(:config, nil, ["user.email", AUTHOR_EMAIL])
+    @repo.expect(:config_set, nil, ["user.name", AUTHOR_NAME])
+    @repo.expect(:config_set, nil, ["user.email", AUTHOR_EMAIL])
     @repo.expect(:commit, nil) do |_msg, **_opts|
       raise git_failed_error("", "nothing to commit, working tree clean")
     end
@@ -74,8 +74,8 @@ class GitClientTest < Minitest::Test
 
   def test_commit_changes_re_raises_unexpected_git_errors
     @repo.expect(:add, nil, [["config/importmap.rb", "vendor/javascript"]])
-    @repo.expect(:config, nil, ["user.name", AUTHOR_NAME])
-    @repo.expect(:config, nil, ["user.email", AUTHOR_EMAIL])
+    @repo.expect(:config_set, nil, ["user.name", AUTHOR_NAME])
+    @repo.expect(:config_set, nil, ["user.email", AUTHOR_EMAIL])
     @repo.expect(:commit, nil) do |_msg, **_opts|
       raise git_failed_error("lock file exists")
     end
@@ -99,11 +99,11 @@ class GitClientTest < Minitest::Test
 
   private
 
-  # Git::FailedError wraps a Git::CommandLineResult which needs a status
+  # Git::FailedError wraps a Git::CommandLine::Result which needs a status
   # object. We build the minimum required for e.result.stderr to work.
   def git_failed_error(stderr, stdout = "")
     fake_status = Struct.new(:exitstatus, :pid) { def to_s = "pid #{pid} exit #{exitstatus}" }.new(1, 0)
-    result = Git::CommandLineResult.new(["git", "commit"], fake_status, stdout, stderr)
+    result = Git::CommandLine::Result.new(["git", "commit"], fake_status, stdout, stderr)
     Git::FailedError.new(result)
   end
 end

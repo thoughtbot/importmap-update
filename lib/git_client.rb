@@ -5,7 +5,7 @@ require "git"
 module ImportmapUpdate
   # Git operations the executor needs: creating/resetting a branch from
   # base, committing changes, and pushing. Every method delegates to an
-  # injected Git::Base repo object (or a Minitest::Mock in tests) so the
+  # injected Git::Repository object (or a Minitest::Mock in tests) so the
   # class does no orchestration — that's the executor's job.
   class GitClient
     def initialize(repo:, author_name:, author_email:)
@@ -29,7 +29,7 @@ module ImportmapUpdate
         return nil
       end
       # Branch existed; reset it to origin/base from a clean state.
-      @repo.reset_hard("origin/#{base}")
+      @repo.reset("origin/#{base}", hard: true)
       nil
     end
 
@@ -37,8 +37,8 @@ module ImportmapUpdate
     # Returns true iff a commit was actually created; false when
     # bin/importmap pin was a no-op and there is nothing to commit.
     def commit_changes(message:)
-      @repo.config("user.name", @author_name)
-      @repo.config("user.email", @author_email)
+      @repo.config_set("user.name", @author_name)
+      @repo.config_set("user.email", @author_email)
       @repo.add(["config/importmap.rb", "vendor/javascript"])
       @repo.commit(message)
       true
