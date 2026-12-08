@@ -36,7 +36,11 @@ module ImportmapUpdate
 
     CommitMessage = Data.define(:prefix)
 
-    Group = Data.define(:name, :patterns) do
+    Group = Data.define(:name, :patterns, :main) do
+      def initialize(name:, patterns:, main: nil)
+        super
+      end
+
       def matches?(package_name)
         patterns.any? { |pattern| File.fnmatch?(pattern, package_name) }
       end
@@ -72,7 +76,7 @@ module ImportmapUpdate
       {
         version:,
         grouping: grouping.transform_values { |b| {strategy: b.strategy} },
-        groups: groups.to_h { |g| [g.name, {patterns: g.patterns}] },
+        groups: groups.to_h { |g| [g.name, {patterns: g.patterns, main: g.main}.compact] },
         open_pull_requests_limit:,
         labels:,
         reviewers:,
@@ -108,7 +112,7 @@ module ImportmapUpdate
       @version = hash[:version]
       @grouping = hash[:grouping].transform_values { |b| Bucket.new(strategy: b[:strategy]) }
       @groups = hash[:groups].map { |name, group|
-        Group.new(name:, patterns: group[:patterns].dup.freeze)
+        Group.new(name:, patterns: group[:patterns].dup.freeze, main: group[:main])
       }.freeze
       @open_pull_requests_limit = hash[:open_pull_requests_limit]
       @labels = hash[:labels].dup.freeze
@@ -177,13 +181,26 @@ module ImportmapUpdate
         path = "groups.#{name}"
         raise ConfigError, "#{path} must be a mapping" unless group.is_a?(Hash)
 
-        unknown_keys = group.keys - [:patterns]
+        unknown_keys = group.keys - %i[patterns main]
         raise ConfigError, "#{path} has unknown key(s): #{unknown_keys.join(", ")}" if unknown_keys.any?
 
         patterns = group[:patterns]
         unless patterns.is_a?(Array) && patterns.any? && patterns.all? { |p| p.is_a?(String) && !p.empty? }
           raise ConfigError, "#{path}.patterns must be a non-empty array of strings, got #{patterns.inspect}"
         end
+
+        validate_group_main!(group[:main], patterns, path)
+      end
+    end
+
+    def validate_group_main!(main, patterns, path)
+      return if main.nil?
+
+      unless main.is_a?(String) && !main.empty?
+        raise ConfigError, "#{path}.main must be a package name, got #{main.inspect}"
+      end
+      unless patterns.any? { |pattern| File.fnmatch?(pattern, main) }
+        raise ConfigError, "#{path}.main must match one of the group's patterns, got #{main.inspect}"
       end
     end
 

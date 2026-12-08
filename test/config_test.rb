@@ -208,6 +208,34 @@ class ConfigTest < Minitest::Test
     refute group.matches?("raven-js")
   end
 
+  def test_group_main_is_optional
+    config = load_inline(<<~YAML)
+      version: 1
+      groups:
+        sentry:
+          patterns: ["@sentry/*"]
+          main: "@sentry/browser"
+        hotwire:
+          patterns: ["@hotwired/*"]
+    YAML
+
+    assert_equal ["@sentry/browser", nil], config.groups.map(&:main)
+  end
+
+  def test_rejects_group_main_that_matches_none_of_its_patterns
+    err = assert_raises(Config::ConfigError) do
+      load_inline("version: 1\ngroups:\n  sentry:\n    patterns: [\"@sentry/*\"]\n    main: raven\n")
+    end
+    assert_includes err.message, "groups.sentry.main"
+  end
+
+  def test_rejects_group_main_that_is_not_a_string
+    err = assert_raises(Config::ConfigError) do
+      load_inline("version: 1\ngroups:\n  sentry:\n    patterns: [\"*\"]\n    main: [a]\n")
+    end
+    assert_includes err.message, "groups.sentry.main"
+  end
+
   def test_rejects_group_name_that_is_not_branch_safe
     err = assert_raises(Config::ConfigError) do
       load_inline("version: 1\ngroups:\n  \"my group\":\n    patterns: [\"a\"]\n")

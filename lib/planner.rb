@@ -28,6 +28,8 @@ module ImportmapUpdate
   #   * Named groups win over semver buckets. A package matching a group's
   #     patterns goes into that group's PR whatever its bump kind, so a
   #     package family always moves together. The first matching group wins.
+  #   * A group with a main package pins only that package. Pinning it
+  #     re-pins its dependencies, so the other members are skipped.
   #   * Unparseable latest versions (fetch errors from importmap outdated) are
   #     skipped and surfaced as warnings — they never enter the plan.
   #   * Severity ordering: critical, high, moderate, low. Within a severity,
@@ -183,8 +185,10 @@ module ImportmapUpdate
     end
 
     def build_group_specs(bumps_by_group)
-      bumps_by_group.map do |group, bumps|
-        bumps = bumps.sort_by(&:name)
+      bumps_by_group.filter_map do |group, bumps|
+        bumps = bumps_to_pin(group, bumps).sort_by(&:name)
+        next if bumps.empty?
+
         PRSpec.new(
           kind: :group,
           label: group.name,
@@ -194,6 +198,19 @@ module ImportmapUpdate
           metadata: metadata_for(:group, bumps).merge(group: group.name)
         )
       end
+    end
+
+    # Pinning the main package re-pins its dependencies at matching
+    # versions, so pinning the other members as well could undo that.
+    def bumps_to_pin(group, bumps)
+      return bumps unless group.main
+
+      main, others = bumps.partition { |bump| bump.name == group.main }
+      if others.any?
+        @warnings << "Skipped #{others.map(&:name).sort.join(", ")} in group #{group.name}: " \
+                     "they are only updated by pinning #{group.main}"
+      end
+      main
     end
 
     def build_security_spec(bump)
