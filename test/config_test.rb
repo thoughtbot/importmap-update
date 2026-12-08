@@ -176,6 +176,102 @@ class ConfigTest < Minitest::Test
     assert_includes err.message, "interval"
   end
 
+  # ---- groups ----
+
+  def test_default_has_no_groups
+    assert_empty Config.default.groups
+  end
+
+  def test_loads_groups_in_declaration_order
+    config = load_inline(<<~YAML)
+      version: 1
+      groups:
+        sentry:
+          patterns:
+            - "@sentry/*"
+            - "@sentry-internal/*"
+        hotwire:
+          patterns: ["@hotwired/*"]
+    YAML
+
+    assert_equal %w[sentry hotwire], config.groups.map(&:name)
+    assert_equal ["@sentry/*", "@sentry-internal/*"], config.groups.first.patterns
+  end
+
+  def test_group_matches_package_names_against_its_patterns
+    group = Config::Group.new(name: "sentry", patterns: ["@sentry/*", "@sentry-internal/*", "raven"])
+
+    assert group.matches?("@sentry/browser")
+    assert group.matches?("@sentry-internal/replay")
+    assert group.matches?("raven")
+    refute group.matches?("@sentry-extras/thing")
+    refute group.matches?("raven-js")
+  end
+
+  def test_group_main_is_optional
+    config = load_inline(<<~YAML)
+      version: 1
+      groups:
+        sentry:
+          patterns: ["@sentry/*"]
+          main: "@sentry/browser"
+        hotwire:
+          patterns: ["@hotwired/*"]
+    YAML
+
+    assert_equal ["@sentry/browser", nil], config.groups.map(&:main)
+  end
+
+  def test_rejects_group_main_that_matches_none_of_its_patterns
+    err = assert_raises(Config::ConfigError) do
+      load_inline("version: 1\ngroups:\n  sentry:\n    patterns: [\"@sentry/*\"]\n    main: raven\n")
+    end
+    assert_includes err.message, "groups.sentry.main"
+  end
+
+  def test_rejects_group_main_that_is_not_a_string
+    err = assert_raises(Config::ConfigError) do
+      load_inline("version: 1\ngroups:\n  sentry:\n    patterns: [\"*\"]\n    main: [a]\n")
+    end
+    assert_includes err.message, "groups.sentry.main"
+  end
+
+  def test_rejects_group_name_that_is_not_branch_safe
+    err = assert_raises(Config::ConfigError) do
+      load_inline("version: 1\ngroups:\n  \"my group\":\n    patterns: [\"a\"]\n")
+    end
+    assert_includes err.message, "group name"
+  end
+
+  def test_rejects_group_without_patterns
+    err = assert_raises(Config::ConfigError) do
+      load_inline("version: 1\ngroups:\n  sentry:\n    patterns: []\n")
+    end
+    assert_includes err.message, "groups.sentry.patterns"
+  end
+
+  def test_rejects_unknown_key_inside_group
+    err = assert_raises(Config::ConfigError) do
+      load_inline("version: 1\ngroups:\n  sentry:\n    patterns: [\"a\"]\n    exclude: [\"b\"]\n")
+    end
+    assert_includes err.message, "groups.sentry"
+    assert_includes err.message, "exclude"
+  end
+
+  def test_rejects_non_string_key_inside_group
+    err = assert_raises(Config::ConfigError) do
+      load_inline("version: 1\ngroups:\n  sentry:\n    patterns: [\"a\"]\n    1: b\n")
+    end
+    assert_includes err.message, "groups.sentry has unknown key(s): 1"
+  end
+
+  def test_rejects_non_mapping_groups
+    err = assert_raises(Config::ConfigError) do
+      load_inline("version: 1\ngroups: [sentry]\n")
+    end
+    assert_includes err.message, "groups must be a mapping"
+  end
+
   # ---- validation: limit, labels, reviewers, branch, commit prefix ----
 
   def test_rejects_zero_pull_request_limit

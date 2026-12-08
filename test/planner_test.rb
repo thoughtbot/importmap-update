@@ -69,6 +69,143 @@ class PlannerTest < Minitest::Test
     assert_equal "Bump lodash 4.17.20 → 4.17.21", plan.pr_specs.first.title
   end
 
+  # ---- named groups ----
+
+  SENTRY_GROUP_CONFIG = <<~YAML
+    version: 1
+    groups:
+      sentry:
+        patterns: ["@sentry/*", "@sentry-internal/*"]
+  YAML
+
+  def test_named_group_collects_matching_packages_across_bump_kinds
+    config = Config.load(config_file(SENTRY_GROUP_CONFIG))
+    plan = plan_with(config:, outdated: [
+      outdated("@sentry/browser", "10.38.0", "11.12.0"),
+      outdated("@sentry/core", "10.38.0", "11.12.0"),
+      outdated("@sentry-internal/replay", "10.38.0", "10.57.0"),
+      outdated("lodash", "4.17.0", "4.18.0")
+    ])
+
+    assert_equal 2, plan.pr_specs.size
+    group, minor = plan.pr_specs
+    assert_equal :group, group.kind
+    assert_equal "sentry", group.label
+    assert_equal "importmap-updates/group-sentry", group.branch
+    assert_equal "Sentry updates (3 packages)", group.title
+    assert_equal %w[@sentry-internal/replay @sentry/browser @sentry/core], group.packages.map(&:name)
+    assert_equal :minor, minor.kind
+    assert_equal %w[lodash], minor.packages.map(&:name)
+  end
+
+  def test_named_group_metadata_records_the_group_and_each_bump_kind
+    config = Config.load(config_file(SENTRY_GROUP_CONFIG))
+    plan = plan_with(config:, outdated: [
+      outdated("@sentry/browser", "10.38.0", "11.12.0"),
+      outdated("@sentry-internal/replay", "10.38.0", "10.57.0")
+    ])
+
+    metadata = plan.pr_specs.first.metadata
+    assert_equal :group, metadata[:kind]
+    assert_equal "sentry", metadata[:group]
+    assert_equal %i[minor major], metadata[:packages].map { |p| p[:semver_kind] }
+  end
+
+  def test_named_group_keeps_its_branch_when_only_one_package_is_outdated
+    # A stable branch lets the reconciler update the same PR as members come and go.
+    config = Config.load(config_file(SENTRY_GROUP_CONFIG))
+    plan = plan_with(config:, outdated: [outdated("@sentry/core", "10.38.0", "10.39.0")])
+
+    spec = plan.pr_specs.first
+    assert_equal "importmap-updates/group-sentry", spec.branch
+    assert_equal "Bump @sentry/core 10.38.0 → 10.39.0", spec.title
+  end
+
+  def test_package_matching_several_groups_goes_to_the_first_declared
+    config = Config.load(config_file(<<~YAML))
+      version: 1
+      groups:
+        sentry:
+          patterns: ["@sentry/*"]
+        everything:
+          patterns: ["*"]
+    YAML
+    plan = plan_with(config:, outdated: [
+      outdated("lodash", "4.17.0", "4.18.0"),
+      outdated("@sentry/core", "10.38.0", "10.39.0")
+    ])
+
+    assert_equal %w[sentry everything], plan.pr_specs.map(&:label)
+    assert_equal [%w[@sentry/core], %w[lodash]], plan.pr_specs.map { |s| s.packages.map(&:name) }
+  end
+
+  def test_security_wins_over_named_groups
+    config = Config.load(config_file(SENTRY_GROUP_CONFIG))
+    plan = plan_with(
+      config:,
+      outdated: [
+        outdated("@sentry/browser", "10.38.0", "10.39.0"),
+        outdated("@sentry/core", "10.38.0", "10.39.0")
+      ],
+      vulnerabilities: [vuln("@sentry/core", "high")]
+    )
+
+    assert_equal %i[security group], plan.pr_specs.map(&:kind)
+    assert_equal %w[@sentry/browser], plan.pr_specs.last.packages.map(&:name)
+  end
+
+  def test_named_groups_take_budget_slots_before_semver_buckets
+    config = Config.load(config_file(SENTRY_GROUP_CONFIG + "open_pull_requests_limit: 1\n"))
+    plan = plan_with(config:, outdated: [
+      outdated("react", "18.2.0", "19.0.0"),
+      outdated("@sentry/core", "10.38.0", "10.39.0")
+    ])
+
+    assert_equal %i[group], plan.pr_specs.map(&:kind)
+    assert_equal 1, plan.warnings.size
+  end
+
+  # ---- named groups with a main package ----
+
+  SENTRY_MAIN_CONFIG = SENTRY_GROUP_CONFIG + "    main: \"@sentry/browser\"\n"
+
+  def test_group_with_main_plans_only_the_main_package
+    config = Config.load(config_file(SENTRY_MAIN_CONFIG))
+    plan = plan_with(config:, outdated: [
+      outdated("@sentry/browser", "10.38.0", "11.12.0"),
+      outdated("@sentry/core", "10.38.0", "11.12.0"),
+      outdated("@sentry-internal/replay", "10.38.0", "10.57.0")
+    ])
+
+    assert_equal 1, plan.pr_specs.size
+    spec = plan.pr_specs.first
+    assert_equal "importmap-updates/group-sentry", spec.branch
+    assert_equal %w[@sentry/browser], spec.packages.map(&:name)
+    assert_equal "Bump @sentry/browser 10.38.0 → 11.12.0", spec.title
+    assert_equal ["Skipped @sentry-internal/replay, @sentry/core in group sentry: " \
+                  "they are only updated by pinning @sentry/browser"], plan.warnings
+  end
+
+  def test_group_with_main_plans_nothing_when_main_is_not_outdated
+    # Leftover members must not fall back to the semver buckets.
+    config = Config.load(config_file(SENTRY_MAIN_CONFIG))
+    plan = plan_with(config:, outdated: [
+      outdated("@sentry-internal/replay", "10.38.0", "10.57.0"),
+      outdated("lodash", "4.17.0", "4.18.0")
+    ])
+
+    assert_equal %w[lodash], plan.pr_specs.flat_map { |s| s.packages.map(&:name) }
+    assert_equal 1, plan.warnings.size
+  end
+
+  def test_group_with_main_does_not_warn_when_only_main_is_outdated
+    config = Config.load(config_file(SENTRY_MAIN_CONFIG))
+    plan = plan_with(config:, outdated: [outdated("@sentry/browser", "10.38.0", "10.39.0")])
+
+    assert_equal 1, plan.pr_specs.size
+    assert_empty plan.warnings
+  end
+
   # ---- security override ----
 
   def test_security_bumps_become_security_prs_regardless_of_semver_kind

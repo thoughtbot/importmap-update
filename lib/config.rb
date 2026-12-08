@@ -36,8 +36,19 @@ module ImportmapUpdate
 
     CommitMessage = Data.define(:prefix)
 
+    Group = Data.define(:name, :patterns, :main) do
+      def initialize(name:, patterns:, main: nil)
+        super
+      end
+
+      def matches?(package_name)
+        patterns.any? { |pattern| File.fnmatch?(pattern, package_name) }
+      end
+    end
+
     attr_reader :version,
       :grouping,
+      :groups,
       :open_pull_requests_limit,
       :labels,
       :reviewers,
@@ -65,6 +76,7 @@ module ImportmapUpdate
       {
         version:,
         grouping: grouping.transform_values { |b| {strategy: b.strategy} },
+        groups: groups.to_h { |g| [g.name, {patterns: g.patterns, main: g.main}.compact] },
         open_pull_requests_limit:,
         labels:,
         reviewers:,
@@ -85,6 +97,7 @@ module ImportmapUpdate
         minor: {strategy: :grouped},
         major: {strategy: :individual}
       },
+      groups: {},
       open_pull_requests_limit: 10,
       labels: %w[dependencies javascript importmap],
       reviewers: [],
@@ -98,6 +111,9 @@ module ImportmapUpdate
       validate!(hash)
       @version = hash[:version]
       @grouping = hash[:grouping].transform_values { |b| Bucket.new(strategy: b[:strategy]) }
+      @groups = hash[:groups].map { |name, group|
+        Group.new(name:, patterns: group[:patterns].dup.freeze, main: group[:main])
+      }.freeze
       @open_pull_requests_limit = hash[:open_pull_requests_limit]
       @labels = hash[:labels].dup.freeze
       @reviewers = hash[:reviewers].dup.freeze
@@ -118,6 +134,7 @@ module ImportmapUpdate
       end
 
       validate_grouping!(hash[:grouping])
+      validate_groups!(hash[:groups])
       validate_limit!(hash[:open_pull_requests_limit])
       validate_string_array!(hash[:labels], "labels")
       validate_string_array!(hash[:reviewers], "reviewers")
@@ -146,6 +163,44 @@ module ImportmapUpdate
           raise ConfigError, "#{path}.strategy must be one of #{VALID_STRATEGIES.join(", ")}, " \
                               "got #{strategy.inspect}"
         end
+      end
+    end
+
+    # Group names end up in branch names.
+    GROUP_NAME_RE = /\A[A-Za-z0-9][A-Za-z0-9_-]*\z/
+
+    def validate_groups!(groups)
+      raise ConfigError, "groups must be a mapping" unless groups.is_a?(Hash)
+
+      groups.each do |name, group|
+        unless name.is_a?(String) && GROUP_NAME_RE.match?(name)
+          raise ConfigError, "group name must contain only letters, digits, dashes and underscores, " \
+                              "got #{name.inspect}"
+        end
+
+        path = "groups.#{name}"
+        raise ConfigError, "#{path} must be a mapping" unless group.is_a?(Hash)
+
+        unknown_keys = group.keys - %i[patterns main]
+        raise ConfigError, "#{path} has unknown key(s): #{unknown_keys.join(", ")}" if unknown_keys.any?
+
+        patterns = group[:patterns]
+        unless patterns.is_a?(Array) && patterns.any? && patterns.all? { |p| p.is_a?(String) && !p.empty? }
+          raise ConfigError, "#{path}.patterns must be a non-empty array of strings, got #{patterns.inspect}"
+        end
+
+        validate_group_main!(group[:main], patterns, path)
+      end
+    end
+
+    def validate_group_main!(main, patterns, path)
+      return if main.nil?
+
+      unless main.is_a?(String) && !main.empty?
+        raise ConfigError, "#{path}.main must be a package name, got #{main.inspect}"
+      end
+      unless patterns.any? { |pattern| File.fnmatch?(pattern, main) }
+        raise ConfigError, "#{path}.main must match one of the group's patterns, got #{main.inspect}"
       end
     end
 
@@ -189,6 +244,8 @@ module ImportmapUpdate
           acc[sym_key] = case sym_key
           when :grouping
             symbolize_grouping(v)
+          when :groups
+            symbolize_groups(v)
           when :commit_message
             symbolize(v)
           else
@@ -214,6 +271,15 @@ module ImportmapUpdate
         else
           bucket
         end
+      end
+    end
+
+    # Group names stay strings because they are user data, not keys.
+    def self.symbolize_groups(groups)
+      return groups unless groups.is_a?(Hash)
+      groups.transform_values do |group|
+        next group unless group.is_a?(Hash)
+        group.transform_keys { |key| key.is_a?(String) ? key.to_sym : key }
       end
     end
 

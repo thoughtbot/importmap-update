@@ -25,13 +25,19 @@ module ImportmapUpdate
   #   * Security wins over semver. A vulnerable package becomes a security PR
   #     regardless of whether it's a patch/minor/major bump. The PR body still
   #     records the underlying bump kind so reviewers know what they're getting.
+  #   * Named groups win over semver buckets. A package matching a group's
+  #     patterns goes into that group's PR whatever its bump kind, so a
+  #     package family always moves together. The first matching group wins.
+  #   * A group with a main package pins only that package. Pinning it
+  #     re-pins its dependencies, so the other members are skipped.
   #   * Unparseable latest versions (fetch errors from importmap outdated) are
   #     skipped and surfaced as warnings — they never enter the plan.
   #   * Severity ordering: critical, high, moderate, low. Within a severity,
   #     packages sort alphabetically. This determines the order of security PRs
   #     and the order they fill the open-pull-request budget.
   #   * Open-PR budget: security PRs are never throttled. Remaining slots are
-  #     filled by non-security PRs in priority order major → minor → patch.
+  #     filled by non-security PRs in priority order group → major → minor →
+  #     patch.
   #     Bigger bumps get the slots because they typically need more review
   #     attention than patches.
   class Planner
@@ -40,7 +46,12 @@ module ImportmapUpdate
 
     # A planned pull request. The reconciler (step 4) will compare these against
     # existing open PRs on GitHub to decide what to open, force-push, or close.
-    PRSpec = Data.define(:kind, :packages, :branch, :title, :metadata) do
+    PRSpec = Data.define(:kind, :label, :packages, :branch, :title, :metadata) do
+      # The label names the set of updates in titles and commit messages.
+      def initialize(kind:, label: kind.to_s, **rest)
+        super
+      end
+
       def security?
         kind == :security
       end
@@ -90,8 +101,9 @@ module ImportmapUpdate
         .sort_by { |b| [-SEVERITY_RANK.fetch(b.advisory[:severity], DEFAULT_SEVERITY_RANK), b.name] }
         .map { |b| build_security_spec(b) }
 
-      # 4. Bucket the rest by semver kind and emit specs per config.
-      non_security_specs = build_non_security_specs(regular_bumps)
+      # 4. Named groups claim their packages before the semver buckets do.
+      bumps_by_group, bucketed_bumps = partition_by_group(regular_bumps)
+      non_security_specs = build_group_specs(bumps_by_group) + build_non_security_specs(bucketed_bumps)
 
       # 5. Apply the open-pull-requests-limit budget.
       all_specs = enforce_budget(security_specs, non_security_specs)
@@ -155,6 +167,49 @@ module ImportmapUpdate
       [security, regular]
     end
 
+    # Config order is kept because it decides which group PRs get budget.
+    def partition_by_group(bumps)
+      by_group = {}
+      ungrouped = []
+      bumps.each do |bump|
+        group = @config.groups.find { |g| g.matches?(bump.name) }
+        if group
+          (by_group[group] ||= []) << bump
+        else
+          ungrouped << bump
+        end
+      end
+      [by_group.slice(*@config.groups), ungrouped]
+    end
+
+    def build_group_specs(bumps_by_group)
+      bumps_by_group.filter_map do |group, bumps|
+        bumps = bumps_to_pin(group, bumps).sort_by(&:name)
+        next if bumps.empty?
+
+        PRSpec.new(
+          kind: :group,
+          label: group.name,
+          packages: bumps,
+          branch: "#{@config.branch_prefix}/group-#{group.name}",
+          title: grouped_title(group.name, bumps),
+          metadata: metadata_for(:group, bumps).merge(group: group.name)
+        )
+      end
+    end
+
+    # Pinning main re-pins its dependencies, and pinning them again could undo that.
+    def bumps_to_pin(group, bumps)
+      return bumps unless group.main
+
+      main, others = bumps.partition { |bump| bump.name == group.main }
+      if others.any?
+        @warnings << "Skipped #{others.map(&:name).sort.join(", ")} in group #{group.name}: " \
+                     "they are only updated by pinning #{group.main}"
+      end
+      main
+    end
+
     def build_security_spec(bump)
       PRSpec.new(
         kind: :security,
@@ -192,7 +247,7 @@ module ImportmapUpdate
         kind:,
         packages: bumps,
         branch: "#{@config.branch_prefix}/#{kind}",
-        title: grouped_title(kind, bumps),
+        title: grouped_title(kind.to_s, bumps),
         metadata: metadata_for(kind, bumps)
       )
     end
@@ -207,12 +262,12 @@ module ImportmapUpdate
       )
     end
 
-    def grouped_title(kind, bumps)
+    def grouped_title(label, bumps)
       if bumps.size == 1
         b = bumps.first
         with_prefix("bump #{b.name} #{b.from} → #{b.to}")
       else
-        with_prefix("#{kind} updates (#{bumps.size} packages)")
+        with_prefix("#{label} updates (#{bumps.size} packages)")
       end
     end
 
@@ -246,7 +301,7 @@ module ImportmapUpdate
 
     # Security specs are protected; the budget only constrains the rest.
     # Within the budget, non-security specs are kept in the order they were
-    # built (major → minor → patch), and we truncate at the limit.
+    # built (group → major → minor → patch), and we truncate at the limit.
     def enforce_budget(security_specs, non_security_specs)
       limit = @config.open_pull_requests_limit
       room = limit - security_specs.size

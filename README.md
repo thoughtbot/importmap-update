@@ -88,11 +88,50 @@ package that happens to be a major bump becomes a **security** PR, not a
 major PR. The PR body and metadata still record that it's a major bump,
 so reviewers know to expect breaking changes.
 
+### Named groups
+
+Some package families must stay on the same version. A named group puts
+every outdated package that matches its patterns into one PR, whatever
+the bump kind:
+
+```yaml
+groups:
+  sentry:
+    patterns:
+      - "@sentry/*"
+      - "@sentry-internal/*"
+```
+
+Patterns are globs over the pinned package name. A package that matches
+several groups goes to the first one declared. Packages that match no
+group follow the grouping strategies above.
+
+When one package of the family depends on the others, name it as the
+group's `main` package:
+
+```yaml
+groups:
+  sentry:
+    patterns:
+      - "@sentry/*"
+      - "@sentry-internal/*"
+    main: "@sentry/browser"
+```
+
+`bin/importmap pin` re-pins the dependencies of the package it pins, so
+the action pins only `main` and lets that bring the rest of the family
+to matching versions. The other members of the group are never pinned
+on their own, and the group opens no PR while `main` is up to date. The
+run log lists the members that were skipped.
+
+Security still takes priority: a vulnerable package gets its own
+security PR even when it matches a group.
+
 ### Open-PR budget
 
 `open_pull_requests_limit` caps the number of PRs the action will open.
 Security PRs are never throttled. When the budget is tight, non-security
-PRs are kept in priority order major → minor → patch.
+PRs are kept in priority order named groups → major → minor → patch.
 
 ## Safety properties
 
