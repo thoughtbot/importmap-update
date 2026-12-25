@@ -2,7 +2,7 @@ source "https://rubygems.org"
 ruby ">= 3.3"
 
 gem "octokit"
-gem "git", "~> 6.0"
+gem "git", "~> 6.1"
 
 group :development, :test do
   gem "rake"
